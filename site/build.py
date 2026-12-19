@@ -9,6 +9,7 @@ usage, from the repository root with the project venv:
 What goes where:
 
     napplet/dist/index.html      -> dist/app/index.html          the reader, byte for byte (built first if missing)
+                                    (the host also serves it at /app/<hex>, a shared code: vercel.json, htaccess)
     spec/GLYPHBYTE.md            -> dist/spec/index.html         rendered with the `markdown` package, with contents
     spec/{test-vectors,glyphs,glyphs-v1}.json, spec/glyphs{,-v1}.svg, spec/vectors/*  -> dist/spec/...
     spec/glyphs.svg              -> dist/sheet.svg
@@ -260,6 +261,8 @@ def check(dist=DIST):
                     continue
                 fs = os.path.join(dist, target.lstrip("/")) if target.startswith("/") else os.path.join(dirpath, target)
                 fs = os.path.normpath(fs)
+                if re.fullmatch(r"/app/[^/.]+/?", target):   # a shared code: the host serves the reader (vercel.json, htaccess)
+                    fs = os.path.join(dist, "app")
                 if os.path.isdir(fs):
                     fs = os.path.join(fs, "index.html")
                 checked += 1

@@ -5,6 +5,16 @@
   "outputDirectory": "site/dist",
   "framework": null,
   "trailingSlash": true,
+  "rewrites": [
+    {
+      "source": "/app/:code",
+      "destination": "/app/index.html"
+    },
+    {
+      "source": "/app/:code/",
+      "destination": "/app/index.html"
+    }
+  ],
   "headers": [
     {
       "source": "/(.*)\\.(svg|json|png|jpg)",

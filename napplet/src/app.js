@@ -74,13 +74,194 @@ const TABS = { read: 'readSection', make: 'cairnSection', draw: 'bytesSection' }
 function showTab(name, scroll = true) {
   if (name === 'publish') name = 'make';   // the tab's first name
   if (!TABS[name]) name = 'read';
+  const leaving = !!sharedCode();   // from a shared code's page: the tools live at /app/, one step on in the history
+  closeShare();
   for (const [k, id] of Object.entries(TABS)) { $(id).hidden = k !== name; $('tab-' + k).setAttribute('aria-selected', String(k === name)); }
-  try { if (location.hash.slice(1) !== name) history.replaceState(null, '', '#' + name); } catch (e) { /* a sandboxed frame may refuse; the tab still shows */ }
+  try {
+    if (leaving) history.pushState(null, '', location.pathname.replace(/[^/]+\/?$/, '') + '#' + name);
+    else if (location.hash.slice(1) !== name) history.replaceState(null, '', '#' + name);
+  } catch (e) { /* a sandboxed frame may refuse; the tab still shows */ }
   if (scroll) window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 for (const k of Object.keys(TABS)) $('tab-' + k).addEventListener('click', () => showTab(k));
-addEventListener('hashchange', () => showTab(location.hash.slice(1), false));
-showTab(location.hash.slice(1), false);
+
+// ---------------------------------------------------------------- a shared code: glyphbyte.dev/app/<hex>
+// The address can carry a code: /app/0f4a6cbb opens straight onto those bytes as floating 3D glyphs, with
+// each glyph described underneath and a picture to download. Hex in pairs, 1 to 32 bytes, either case;
+// ?v=1 draws the first alphabet (flat: the 3D glyphs are v2). The host sends every /app/<anything> to
+// this page (vercel.json, site/src/htaccess); anything that is not a code gets a quiet explanation.
+const SITE = 'https://www.glyphbyte.dev';
+const onSite = window.top === window && /^https?:$/.test(location.protocol);
+const shareLink = (hex, fmt) => `${onSite ? location.origin : SITE}/app/${hex}${fmt === 1 ? '?v=1' : ''}`;
+function sharedCode() {
+  if (!onSite) return null;
+  const m = /^\/app\/([^/]+)\/?$/.exec(location.pathname);
+  if (!m || m[1] === 'index.html') return null;
+  let raw = m[1]; try { raw = decodeURIComponent(raw); } catch (e) { /* shown as it came */ }
+  return { raw, hex: /^(?:[0-9a-fA-F]{2}){1,32}$/.test(raw) ? raw.toLowerCase() : '' };
+}
+// how a code is laid out: one row while it is short, then rows of up to 8 (4 on a phone). aspect is the
+// shape of the box that grid fills, kept wide where one or two glyphs would otherwise tower
+const PITCH = 1.42, EDGE = 0.6;   // as in site/three/crystals.js: a glyph's cell and the air around the grid
+function gridFor(n, narrow) {
+  const rows = narrow ? Math.ceil(n / 4) : Math.ceil(n / (n <= 12 ? 6 : 8)), cols = Math.ceil(n / rows);
+  const fill = (cols * PITCH + EDGE) / (rows * PITCH + EDGE);
+  return { cols, rows, aspect: narrow ? (rows === 1 ? Math.max(1.5, fill) : fill) : Math.max(2.2, fill) };
+}
+// the glyphs flat, as a centred grid `unit` pixels per cell around (cx, cy): the stand-in before the 3D is
+// ready, and the whole show for v1 or without WebGL
+function paintGrid(ctx, shapes, bytes, cols, unit, cx, cy) {
+  const rows = Math.ceil(bytes.length / cols);
+  bytes.forEach((b, i) => {
+    const r = Math.floor(i / cols), c = i % cols, inRow = Math.min(cols, bytes.length - r * cols);
+    drawCell(ctx, shapes, b, cx + (c - (inRow - 1) / 2) * PITCH * unit, cy + (r - (rows - 1) / 2) * PITCH * unit, unit, Math.max(2, unit * 0.045));
+  });
+}
+const narrowQuery = matchMedia('(max-width: 560px)');
+let share = null;   // {hex, fmt, ctl} while a shared code is on the page
+function closeShare() {
+  if (share && share.ctl) share.ctl.dispose();
+  share = null;
+  $('shareSection').hidden = true; $('relaySection').hidden = false; $('stage').classList.remove('is3d');
+  document.title = 'GlyphByte reader';
+}
+function openShare(code) {
+  for (const [k, id] of Object.entries(TABS)) { $(id).hidden = true; $('tab-' + k).setAttribute('aria-selected', 'false'); }
+  $('shareSection').hidden = false; $('relaySection').hidden = true;
+  $('shareOk').hidden = !code.hex; $('shareBad').hidden = !!code.hex;
+  if (!code.hex) {
+    if (share && share.ctl) share.ctl.dispose();
+    share = null;
+    const shown = code.raw.length > 40 ? code.raw.slice(0, 40) + '…' : code.raw;
+    $('shareBadWhat').innerHTML = `<code>${esc(shown)}</code> is not one.`;
+    document.title = 'No glyphs for that code · GlyphByte';
+    return;
+  }
+  const fmt = new URLSearchParams(location.search).get('v') === '1' ? 1 : 2;
+  if (share && share.hex === code.hex && share.fmt === fmt) return;
+  if (code.raw !== code.hex) try { history.replaceState(null, '', location.pathname.replace(code.raw, code.hex) + location.search); } catch (e) { /* the page still shows */ }
+  if (share && share.ctl) share.ctl.dispose();
+  share = { hex: code.hex, fmt, ctl: null };
+  document.querySelector(`input[name=sfmt][value="${fmt}"]`).checked = true;
+  renderShare();
+}
+function renderShare() {
+  const me = share, bytes = toBytes(me.hex), n = bytes.length, spaced = me.hex.match(/../g).join(' ');
+  document.title = `${spaced} in glyphs · GlyphByte`;
+  $('shareCount').textContent = `${n} byte${n === 1 ? '' : 's'} in glyphs`;
+  $('shareHex').textContent = spaced;
+  $('shareDescribe').innerHTML = bytes.map(b => `<li><code>${b.toString(16).padStart(2, '0')}</code> ${describe(b, me.fmt)}</li>`).join('');
+  $('dlNote').hidden = true;
+  const stage = $('stage'), g = gridFor(n, narrowQuery.matches), flat = $('stageFlat'), unit = 150;
+  stage.style.aspectRatio = String(g.aspect);
+  flat.width = Math.round((g.cols * PITCH + EDGE) * unit * 1.14); flat.height = Math.round((g.rows * PITCH + EDGE) * unit * 1.14);
+  const ctx = flat.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, flat.width, flat.height);
+  paintGrid(ctx, shapesFor(me.fmt), bytes, g.cols, unit, flat.width / 2, flat.height / 2);
+  if (me.ctl) { me.ctl.dispose(); me.ctl = null; }
+  stage.classList.remove('is3d');
+  if (me.fmt !== 2 || !CAN_3D) return;
+  loadCrystals().then(async api => {
+    if (share !== me || me.fmt !== 2) return;
+    // a fresh canvas for every session: one whose WebGL context was handed back can never get another
+    const old = stage.querySelector('.s3d'), cv = old.cloneNode(false); old.replaceWith(cv);
+    me.ctl = api.mount(cv, { bytes, bg: 'solid', fit: 1.04, bloom: 0.2, vivid: true, host: stage, max: 32 });
+    if (!me.ctl) return;
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));   // the first frame is drawn
+    if (share === me && me.ctl) stage.classList.add('is3d'); else if (me.ctl) { me.ctl.dispose(); me.ctl = null; }
+  }).catch(() => { /* the flat glyphs stay */ });
+}
+narrowQuery.addEventListener('change', () => { if (share) $('stage').style.aspectRatio = String(gridFor(share.hex.length / 2, narrowQuery.matches).aspect); });
+for (const r of document.querySelectorAll('input[name=sfmt]')) r.addEventListener('change', () => {
+  if (!share) return;
+  share.fmt = +r.value;
+  try { history.replaceState(null, '', location.pathname + (share.fmt === 1 ? '?v=1' : '')); } catch (e) { /* the page still shows */ }
+  renderShare();
+});
+$('shareCopy').addEventListener('click', () => { if (share) copyText(shareLink(share.hex, share.fmt)); });
+function toDraw(hex, fmt) {
+  if (hex) {
+    $('hex').value = hex;
+    document.querySelector('input[name=nbytes][value="0"]').checked = true;   // every byte of it
+    document.querySelector(`input[name=fmt][value="${fmt}"]`).checked = true;
+    $('drawHint').textContent = HINTS[fmt]; renderEncode();
+  }
+  showTab('draw');
+}
+$('shareEdit').addEventListener('click', () => { if (share) toDraw(share.hex, share.fmt); });
+$('shareBadDraw').addEventListener('click', () => toDraw('', 2));
+
+// The picture: the 3D glyphs rendered once at 2000 pixels wide (not a copy of the screen), the code printed
+// underneath, and the site's mark in the corner. v1 codes, and browsers without WebGL, get the flat glyphs
+// on white in the same layout.
+function drawMark(ctx, x, y, s, ink) {   // the glyphbyte mark, byte 0f, in a box s pixels square at (x, y)
+  const grad = ctx.createLinearGradient(x, y, x + s, y + s);
+  [[0, '#3fc6ff'], [.35, '#6d7bff'], [.65, '#b76bff'], [1, '#ff6fae']].forEach(([t, c]) => grad.addColorStop(t, c));
+  ctx.lineWidth = s * 0.09; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  ctx.strokeStyle = grad; ctx.beginPath(); ctx.rect(x, y, s, s); ctx.stroke();
+  ctx.strokeStyle = ink;
+  for (const st of SHAPES.icons[0].strokes) {
+    ctx.beginPath();
+    st.points.forEach((p, i) => { const px = x + s / 2 + p[0] * s * SHAPES.icon_scale, py = y + s / 2 + p[1] * s * SHAPES.icon_scale; i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
+    if (st.closed) ctx.closePath();
+    ctx.stroke();
+  }
+  ctx.fillStyle = grad;
+  for (const [dx, dy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { ctx.beginPath(); ctx.arc(x + s / 2 + dx * SHAPES.dot_offset * s, y + s / 2 + dy * SHAPES.dot_offset * s, SHAPES.dot_radius * s * 1.1, 0, 2 * Math.PI); ctx.fill(); }
+}
+async function makePicture(me) {
+  const bytes = toBytes(me.hex), n = bytes.length, W = 2000, g = gridFor(n, false);
+  const band = Math.round(W / g.aspect), fs = g.cols > 6 ? 60 : 68, lh = Math.round(fs * 1.5), H = band + g.rows * lh + 150;
+  let pic = me.fmt === 2 && me.ctl ? me.ctl.snapshot({ width: W, height: H, band }) : null;
+  const dark = !!pic && matchMedia('(prefers-color-scheme: dark)').matches;
+  if (!pic) {
+    pic = document.createElement('canvas'); pic.width = W; pic.height = H;
+    const c = pic.getContext('2d'); c.fillStyle = '#fff'; c.fillRect(0, 0, W, H);
+    paintGrid(c, shapesFor(me.fmt), bytes, g.cols, Math.min(band / (g.rows * PITCH + EDGE), W / (g.cols * PITCH + EDGE)) / 1.1, W / 2, band / 2);
+  }
+  // the site's own faces if they are here (inside another app they are not, and system faces stand in)
+  try { await Promise.all([document.fonts.load(`500 ${fs}px "JetBrains Mono"`), document.fonts.load('500 36px "Sora"')]); } catch (e) { /* system faces */ }
+  const ctx = pic.getContext('2d'), ink = dark ? '#eef0ff' : '#0d0f1c', muted = dark ? '#8f94b5' : '#767b97';
+  ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'center'; ctx.fillStyle = ink;
+  ctx.font = `500 ${fs}px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+  for (let r = 0; r < g.rows; r++) ctx.fillText(bytes.slice(r * g.cols, (r + 1) * g.cols).map(b => b.toString(16).padStart(2, '0')).join(' '), W / 2, band + fs * 0.6 + r * lh);
+  const pad = 56, ms = 44;
+  ctx.font = '500 36px "Sora", ui-sans-serif, system-ui, sans-serif'; ctx.textAlign = 'right'; ctx.fillStyle = muted;
+  try { ctx.letterSpacing = '-1px'; } catch (e) { /* older browsers */ }
+  ctx.fillText('glyphbyte.dev', W - pad, H - pad - 9);
+  const tw = ctx.measureText('glyphbyte.dev').width;
+  drawMark(ctx, W - pad - tw - 18 - ms, H - pad - ms, ms, ink);
+  return pic;
+}
+let pictureUrl = '';
+async function downloadPicture() {
+  const me = share, btn = $('dlBtn'), note = $('dlNote');
+  if (!me || btn.disabled) return;
+  btn.disabled = true; note.hidden = true;
+  await new Promise(r => requestAnimationFrame(() => setTimeout(r, 30)));   // the button shows it is working first
+  try {
+    const pic = await makePicture(me), name = `glyphbyte-${me.hex}.png`;
+    const blob = await new Promise(r => pic.toBlob(r, 'image/png'));
+    if (!blob) throw new Error('no picture');
+    if (pictureUrl) URL.revokeObjectURL(pictureUrl);
+    pictureUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href = pictureUrl; a.download = name; a.rel = 'noopener';
+    // a browser that cannot save a file from a link (some in-app browsers) gets the picture opened instead
+    let saved = false;
+    if ('download' in HTMLAnchorElement.prototype) { try { document.body.appendChild(a); a.click(); saved = true; } catch (e) { saved = false; } a.remove(); }
+    if (!saved) { try { saved = !!window.open(pictureUrl, '_blank'); } catch (e) { saved = false; } }
+    // the link stays for browsers that ignore a download without saying so
+    note.innerHTML = `${saved ? `Saved as <code>${esc(name)}</code>.` : 'The picture is ready.'} <a href="${pictureUrl}" target="_blank" rel="noopener">Open the picture</a>`;
+    note.className = 'muted';
+  } catch (e) { note.textContent = 'Could not make the picture in this browser.'; note.className = 'warn'; }
+  note.hidden = false; btn.disabled = false;
+}
+$('dlBtn').addEventListener('click', downloadPicture);
+
+// which page this is: a shared code if the address has one, else the tool the hash names
+function route() { const code = sharedCode(); if (code) openShare(code); else showTab(location.hash.slice(1), false); }
+addEventListener('hashchange', route);
+addEventListener('popstate', route);
+if (!sharedCode()) showTab(location.hash.slice(1), false);   // a shared code opens at the end of this file, once everything it draws with exists
 // Two ways in from glyphbyte.dev. The homepage's "Make my glyphs" puts the text in this tab's sessionStorage
 // (gb-make) and the reader publishes it as soon as it loads: the person asked for it on the page before. A
 // ?link=... address only fills the box and waits for a press, so a shared link can never publish for anyone.
@@ -121,12 +302,14 @@ function renderEncode() {
     note.innerHTML = `${entity.type}: ${what} <code>${esc(hex.slice(0, 16))}…</code>, drawing the first ${h.length / 2} bytes` + (entity.relays.length ? ` · relay hint <button id="useHint" data-relay="${esc(entity.relays[0])}">${esc(entity.relays[0])}</button>` : '');
     const b = $('useHint'); if (b) b.addEventListener('click', () => { $('relay').value = b.dataset.relay; $('relay').dispatchEvent(new Event('input')); });
   } else { note.className = 'muted'; note.textContent = hex.length > 2 * n && n ? `drawing the first ${n} of ${hex.length / 2} bytes` : ''; }
+  $('copyLinkBtn').disabled = h.length < 2;
   if (h.length < 2) { $('row').hidden = true; $('describe').innerHTML = ''; return; }
   const bytes = toBytes(h), fmt = drawFormat();
   drawRow($('row'), shapesFor(fmt), bytes, 140); $('row').hidden = false; setGlyphRow($('row'), bytes, fmt);
   $('describe').innerHTML = bytes.map(b => `<li><code>${b.toString(16).padStart(2, '0')}</code> ${describe(b, fmt)}</li>`).join('');
 }
 let timer; $('hex').addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(renderEncode, 200); });
+$('copyLinkBtn').addEventListener('click', () => { const h = currentPrefix().slice(0, 64); if (h.length >= 2) copyText(shareLink(h.slice(0, h.length & ~1), drawFormat())); });
 $('sheetBtn').addEventListener('click', () => { const c = $('sheet'); drawSheet(c, shapesFor(drawFormat()), 56); c.hidden = !c.hidden; });
 for (const r of document.querySelectorAll('input[name=fmt]')) r.addEventListener('change', () => {
   $('drawHint').textContent = HINTS[drawFormat()]; renderEncode();
@@ -415,3 +598,4 @@ async function probe() {
 $('relay').addEventListener('input', () => { clearTimeout(probeTimer); probeTimer = setTimeout(probe, 700); });
 probe();
 function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+if (sharedCode()) route();
