@@ -5,7 +5,8 @@
 // row: every 3 seconds it spins hard and lands as the next byte of the row, over and over.
 //
 // Mounts on every <canvas data-crystals>. Other pages (the reader) load this module on demand and call
-// window.GBCrystals.mount(canvas, {bytes, bg: 'solid', fit, host}); it returns {setBytes, dispose}.
+// window.GBCrystals.mount(canvas, {bytes, bg: 'solid', fit, host, max}); it returns {setBytes, snapshot, dispose}.
+// snapshot({width, height, ...}) renders one clean still of the row at any size, for a picture to download.
 // The glyph geometry comes from the global GLYPHS (spec/glyphs.json,
 // inlined by site/build.py). The bytes come from the page: window.__gbBytes at start, then every
 // `gb:bytes` event on document ({detail: {bytes: [..]}}), which site.js sends when the hero row changes.
@@ -230,6 +231,7 @@ function mount(canvas, opts = {}) {
 
   // ---- glyphs
   let live = [], leaving = [], layout = { cols: 1, rows: 1 }, bytes = [], row = [];
+  let still = null;   // set while snapshot() renders: {aspect, grow, shiftY, fit} instead of the box on the page
   function makeGlyph(byte, i) {
     // each crystal a slightly different pale colour, so a row reads as a spectrum
     const mat = material.clone(), hue = single ? (byte >> 4) / 16 : (i / Math.max(1, bytes.length)) * 0.85 + 0.52;
@@ -248,7 +250,7 @@ function mount(canvas, opts = {}) {
     return g;
   }
   function place() {
-    const n = Math.max(1, live.length), w = host.clientWidth, h = host.clientHeight, aspect = w / Math.max(1, h);
+    const n = Math.max(1, live.length), w = host.clientWidth, h = host.clientHeight, aspect = still ? still.aspect : w / Math.max(1, h);
     // the grid that lets the glyphs be biggest in this box
     let cols = n, best = 0;
     for (let c = 1; c <= n; c++) { const r = Math.ceil(n / c), s = Math.min(aspect / c, 1 / r); if (s > best + 1e-6) { best = s; cols = c; } }
@@ -261,15 +263,18 @@ function mount(canvas, opts = {}) {
     // fit the camera to the arrangement, with room to float
     const bw = cols * pitch + 0.6, bh = rows * pitch + 0.6, vfov = THREE.MathUtils.degToRad(camera.fov);
     const distH = (bh / 2) / Math.tan(vfov / 2), distW = (bw / 2) / (Math.tan(vfov / 2) * aspect);
-    const dist = single ? 0.9 / Math.tan(vfov / 2) : Math.max(distH, distW) * (cycle ? 0.95 : (opts.fit || 1.32));
+    let dist = single ? 0.9 / Math.tan(vfov / 2) : Math.max(distH, distW) * (cycle ? 0.95 : ((still && still.fit) || opts.fit || 1.32));
     // shiftX: move the row left by this share of the view, to clear something covering the right edge
-    const sx = (opts.shiftX || 0) * 2 * dist * Math.tan(vfov / 2) * aspect;
-    camera.position.set(sx, 0, dist);
-    camera.lookAt(sx, 0, 0);
+    let sx = (opts.shiftX || 0) * 2 * dist * Math.tan(vfov / 2) * aspect, sy = 0;
+    // a still: the glyphs are fitted to a band `aspect` wide at the top of a taller picture (grow = picture
+    // height / band height), and shiftY (a share of the picture's height) lifts them into that band
+    if (still) { dist *= still.grow; sx = 0; sy = still.shiftY * 2 * dist * Math.tan(vfov / 2); }
+    camera.position.set(sx, -sy, dist);
+    camera.lookAt(sx, -sy, 0);
     sparks.material.uniforms.uSize.value.set(bw * 0.6, bh * 0.6);
   }
   function setBytes(next, force = false) {
-    next = (next || []).slice(0, 16);
+    next = (next || []).slice(0, opts.max || 16);
     if (!force && next.length === row.length && next.every((b, i) => b === row[i])) return;
     row = next; cycleIdx = 0;
     show(cycle ? row.slice(0, 1) : row);
@@ -375,6 +380,39 @@ function mount(canvas, opts = {}) {
   if (opts.bytes) setBytes(opts.bytes);
   else { setBytes((single ? window.__gbBuilder : window.__gbBytes) || (single ? [0xe8] : [0xe8, 0xed, 0x37, 0x98, 0xc6, 0xff])); document.addEventListener(pageEvent, onPageBytes); }
 
+  // One clean still of the row, as a new 2D canvas `width` x `height` pixels, whatever the size of the box on
+  // the page: every glyph fully grown and at rest, no pointer tilt, bloom on. `band` is the height in pixels
+  // of the strip at the top that the glyphs are fitted into (the rest is left for a caption); the glyphs take the
+  // grid that fills that strip best. The page's own canvas is put back exactly as it was before this returns, in the
+  // same task, so nothing flickers. Returns null if the context is gone.
+  function snapshot({ width = 2000, height = 1000, band = height, fit = 1.1 } = {}) {
+    if (disposed || single || !live.length || renderer.getContext().isContextLost()) return null;
+    for (const g of leaving) { world.remove(g); g.userData.mat.dispose(); }
+    leaving = [];
+    still = { aspect: width / band, grow: height / band, shiftY: (height - band) / 2 / height, fit };
+    const bloomWas = bloom.enabled; bloom.enabled = true;
+    renderer.setPixelRatio(1); renderer.setSize(width, height, false); composer.setPixelRatio(1); composer.setSize(width, height);
+    camera.aspect = width / height; camera.updateProjectionMatrix();
+    sparks.material.uniforms.uScale.value = Math.min(2.4, band / 300);
+    place();
+    live.forEach(g => {
+      const u = g.userData, home = u.home || new THREE.Vector3();
+      g.scale.setScalar(1); g.position.copy(home);
+      g.rotation.set(Math.sin(u.phase) * 0.12, Math.sin(u.phase * 1.3) * 0.2, Math.sin(u.phase) * 0.03);
+    });
+    let out = null;
+    try {
+      composer.render(0);
+      out = document.createElement('canvas'); out.width = width; out.height = height;
+      out.getContext('2d').drawImage(canvas, 0, 0);   // in the same task as the render, so the buffer is still there
+    } catch (e) { out = null; }
+    still = null; bloom.enabled = bloomWas;
+    resize();
+    if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    frame(performance.now());   // the page's canvas shows its own frame again before the browser paints
+    return out;
+  }
+
   // stop, and hand the WebGL context back (browsers allow only a few at a time)
   function dispose() {
     if (disposed) return;
@@ -390,7 +428,7 @@ function mount(canvas, opts = {}) {
     bloom.dispose && bloom.dispose(); composer.dispose && composer.dispose();
     renderer.dispose(); renderer.forceContextLoss();
   }
-  return { setBytes: b => setBytes(b), dispose };
+  return { setBytes: b => setBytes(b), snapshot, dispose };
 }
 
 // start after the page has painted and gone idle: compiling the glass shaders can hold the main thread for a

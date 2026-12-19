@@ -148,6 +148,16 @@
   .gbox.sweep-out::after { background:linear-gradient(90deg, transparent, rgba(0,0,0,.55) 40%, rgba(0,0,0,.6) 55%, transparent 85%); animation:gsweep .75s cubic-bezier(.4,0,.2,1) }
   @keyframes gsweep { 0% { opacity:0; transform:translateX(100%) } 25% { opacity:1 } 100% { opacity:0; transform:translateX(-100%) } }
   @media (prefers-reduced-motion: reduce) { .gbox::after { display:none } .gbox > canvas.render, .gbox > .gb3d, .gedge, .gedge i { transition-duration:.01s } }
+  /* a shared code, /app/<hex>: its glyphs floating in 3D, the code, and a picture to download */
+  .stage { position:relative; aspect-ratio:2.2; border-radius:18px; overflow:hidden; isolation:isolate; background:#fff; border:1px solid var(--line) }
+  .stage > canvas { position:absolute; inset:0; width:100%; height:100%; display:block; transition:opacity .7s cubic-bezier(.4,0,.2,1) }
+  .stage > .flat { object-fit:contain }
+  .stage > .s3d { opacity:0 } .stage.is3d > .s3d { opacity:1 } .stage.is3d > .flat { opacity:0 }
+  @media (prefers-color-scheme: dark) { .stage { background:#10121d } .stage > .flat { filter:invert(1) hue-rotate(180deg) } }
+  .shared .k { font:500 11.5px/1 var(--mono); letter-spacing:.1em; text-transform:uppercase; color:var(--muted); margin:20px 0 8px }
+  .shared h1.code { font:500 clamp(22px, 5.4vw, 36px)/1.3 var(--mono); letter-spacing:-.01em; margin:0 0 4px; overflow-wrap:anywhere }
+  .shared .ctl { margin:6px 0 4px } .shared .row { margin:16px 0 }
+  #dlNote { margin:-4px 0 12px }
   ol.symbols { padding-left:0; list-style:none; margin:12px 0; display:grid; gap:4px }
   ol.symbols li { display:flex; gap:10px; align-items:baseline; flex-wrap:wrap; padding:6px 0; border-bottom:1px solid var(--line); font-size:14.5px; color:var(--ink-2) }
   ol.symbols li:last-child { border-bottom:0 } ol.symbols li code { flex:none; background:none; padding:0; color:var(--ink); font-weight:700 }
@@ -245,7 +255,7 @@
     <div id="entity" class="muted"></div>
     <canvas id="row" class="render glyphs" hidden></canvas>
     <ol id="describe" class="symbols"></ol>
-    <div class="row"><button id="lookupHexBtn" class="primary">{{icon:search}}Look it up</button><button id="sheetBtn">{{icon:printer}}All 256 glyphs</button></div>
+    <div class="row"><button id="lookupHexBtn" class="primary">{{icon:search}}Look it up</button><button id="copyLinkBtn" disabled>{{icon:link}}Copy link</button><button id="sheetBtn">{{icon:printer}}All 256 glyphs</button></div>
     <div class="found" id="drawFound" hidden><h2>{{icon:link}}What it points to</h2><div class="slot"></div></div>
     <canvas id="sheet" class="render glyphs" hidden></canvas>
     <p class="note">{{icon:pen-line}}<span id="drawHint">Draw a square frame, the icon upright and small in the middle, and the corner dots so they touch nothing. Underline the row and put a fat dot at the start of the underline, about a quarter of a frame across.</span></p>
@@ -259,6 +269,26 @@
     <div class="row"><button id="cairnBtn" class="primary" disabled>Make glyphs</button><span id="cairnStatus" class="muted"></span></div>
     <div id="cairnResult"></div>
     <p class="note">{{icon:circle-alert}}<span>What you write is saved as a small public record that nobody can edit or delete afterwards, not even you. Check it before you make glyphs. <span id="cairnRelay" hidden></span></span></p>
+  </section>
+
+  <section id="shareSection" class="edge shared" hidden>
+    <div id="shareOk">
+      <div class="stage" id="stage"><canvas id="stageFlat" class="flat"></canvas><canvas class="s3d" aria-hidden="true"></canvas></div>
+      <div class="k" id="shareCount"></div>
+      <h1 class="code" id="shareHex"></h1>
+      <div class="row"><button id="dlBtn" class="primary">{{icon:download}}Download picture</button><button id="shareCopy">{{icon:link}}Copy link</button><button id="shareEdit">{{icon:pen-line}}Open in Draw</button></div>
+      <p id="dlNote" class="muted" hidden></p>
+      <div class="ctl"><div><span class="lab">Glyphs</span><div class="seg" role="radiogroup" aria-label="glyph format">
+        <label><input type="radio" name="sfmt" value="2" checked><span>v2 icons and dots</span></label>
+        <label><input type="radio" name="sfmt" value="1"><span>v1 first alphabet</span></label>
+      </div></div></div>
+      <ol id="shareDescribe" class="symbols"></ol>
+    </div>
+    <div id="shareBad" hidden>
+      <h1>No glyphs for that code</h1>
+      <p class="lede">A code is written in hex: the digits 0 to 9 and the letters a to f, in pairs, up to 32 pairs. <span id="shareBadWhat"></span></p>
+      <div class="row"><a class="open" href="/app/5e357efdbca5">See an example</a><button id="shareBadDraw">{{icon:pen-line}}Type a code</button></div>
+    </div>
   </section>
 
   <section id="relaySection" class="quiet">

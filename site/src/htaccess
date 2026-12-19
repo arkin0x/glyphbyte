@@ -5,3 +5,9 @@ AddDefaultCharset UTF-8
 AddType image/svg+xml .svg
 AddType application/json .json
 AddType application/wasm .wasm
+
+# a shared code: /app/<hex> is the reader, which draws the glyphs for the code in its address
+RewriteEngine On
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^app/[^/]+/?$ /app/index.html [L]
